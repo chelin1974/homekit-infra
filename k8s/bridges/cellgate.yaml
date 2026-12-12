@@ -1,0 +1,60 @@
+# Written by homekit-k8s.sh.
+#
+# hostNetwork: HomeKit discovery is mDNS, so the bridge has to sit on the VM's bridged LAN
+# interface rather than behind the pod network.
+# replicas 1 + Recreate: never two copies advertising one HomeKit identity.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cellgate
+  namespace: homekit
+  labels: {app: cellgate, part-of: homekit}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: cellgate}
+  template:
+    metadata:
+      labels: {app: cellgate, part-of: homekit}
+    spec:
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      # Time for Spring's shutdown hook to close the advert and write the pairing state.
+      terminationGracePeriodSeconds: 20
+      containers:
+        - name: bridge
+          image: homekit/cellgate:20261212-154927
+          imagePullPolicy: Never
+          env:
+            - {name: CELLGATE_CONFIG_FILE, value: /data/cellgate.config.json}
+            - {name: CELLGATE_DATA_DIRECTORY, value: /data}
+            - {name: TZ, value: America/Los_Angeles}
+            # Spring Boot honours X-Forwarded-For by default when it detects Kubernetes. Then a
+            # request through tailscale serve appears to come from the tailnet client
+            # (100.64/10), and the dashboards refuse it as "not on the home network". NONE
+            # keeps the behaviour the bridges had on launchd: the proxy's own address counts.
+            - {name: SERVER_FORWARD_HEADERS_STRATEGY, value: NONE}
+          ports:
+            - {name: http, containerPort: 8090}
+            - {name: homekit, containerPort: 51829}
+          startupProbe:
+            httpGet: {path: /actuator/health/liveness, port: 8090}
+            periodSeconds: 5
+            failureThreshold: 36
+          livenessProbe:
+            httpGet: {path: /actuator/health/liveness, port: 8090}
+            periodSeconds: 20
+            failureThreshold: 3
+          readinessProbe:
+            httpGet: {path: /actuator/health/readiness, port: 8090}
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 100m, memory: 384Mi}
+            limits: {memory: 1Gi}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: cellgate-data}

@@ -1,0 +1,13 @@
+# Written by homekit-k8s.sh. Holds config, credentials and the HomeKit pairing state.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: daikin-data
+  namespace: homekit
+  labels: {app: daikin, part-of: homekit}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 1Gi
