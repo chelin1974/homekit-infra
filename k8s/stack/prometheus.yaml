@@ -1,0 +1,70 @@
+# Prometheus (the Deployment) for the three HomeKit bridges. Applied by bin/homekit-stack-k8s.sh.
+#
+# hostNetwork, listening on 127.0.0.1 only - the same place the Docker Compose stack used:
+#   - the bridges (also hostNetwork) keep pushing to http://127.0.0.1:9090 unchanged
+#   - Colima forwards the port to 127.0.0.1:9090 on the Mac, so tailscale serve and curl
+#     from the Mac keep working
+#   - nothing is published on the LAN
+#
+# Its ConfigMap and PVC are in config.yaml.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+  namespace: homekit
+  labels: {app: prometheus, part-of: homekit}
+spec:
+  replicas: 1
+  # One TSDB, one lock, one port: never two at once.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: prometheus}
+  template:
+    metadata:
+      labels: {app: prometheus, part-of: homekit}
+    spec:
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      # Time to flush the head block cleanly.
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsUser: 65534
+        runAsGroup: 65534
+        runAsNonRoot: true
+      containers:
+        - name: prometheus
+          image: prom/prometheus:v3.5.0
+          args:
+            - --config.file=/etc/prometheus/prometheus.yml
+            - --storage.tsdb.path=/prometheus
+            - --storage.tsdb.retention.time=400d
+            # Without this the bridges' pushes are refused and nothing is recorded.
+            - --web.enable-otlp-receiver
+            - --web.listen-address=127.0.0.1:9090
+          ports:
+            - {name: http, containerPort: 9090}
+          # host: 127.0.0.1 because it listens on loopback only; the kubelet shares the
+          # VM's network namespace with this pod, so loopback is the same loopback.
+          startupProbe:
+            httpGet: {host: 127.0.0.1, path: /-/ready, port: 9090}
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {host: 127.0.0.1, path: /-/ready, port: 9090}
+            periodSeconds: 15
+          livenessProbe:
+            httpGet: {host: 127.0.0.1, path: /-/healthy, port: 9090}
+            periodSeconds: 30
+            failureThreshold: 4
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 1536Mi}
+          volumeMounts:
+            - {name: config, mountPath: /etc/prometheus, readOnly: true}
+            - {name: data, mountPath: /prometheus}
+      volumes:
+        - name: config
+          configMap: {name: prometheus-config}
+        - name: data
+          persistentVolumeClaim: {claimName: prometheus-data}

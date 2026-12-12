@@ -1,0 +1,88 @@
+# Config and storage for Prometheus and Grafana - everything but the two Deployments.
+# bin/homekit-stack-k8s.sh applies this first, so a mistake here shows up before anything is
+# stopped, and the PVCs exist for the data copy before either server starts.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: homekit
+  labels: {app: prometheus, part-of: homekit}
+data:
+  prometheus.yml: |
+    # All three bridges push OTLP metrics here; nothing is scraped.
+    global:
+      scrape_interval: 1m
+
+    otlp:
+      # Keeps each bridge's service name as a label - what tells the three apart.
+      promote_resource_attributes:
+        - service.name
+
+    storage:
+      tsdb:
+        # Lets late pushes land, e.g. after the VM restarts.
+        out_of_order_time_window: 30m
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: prometheus-data
+  namespace: homekit
+  labels: {app: prometheus, part-of: homekit}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-provisioning
+  namespace: homekit
+  labels: {app: grafana, part-of: homekit}
+data:
+  datasources.yml: |
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        uid: prometheus
+        type: prometheus
+        access: proxy
+        url: http://127.0.0.1:9090
+        isDefault: true
+  dashboards.yml: |
+    apiVersion: 1
+    providers:
+      - name: "Daikin Home"
+        folder: "Daikin Home"
+        type: file
+        allowUiUpdates: true
+        options:
+          path: /etc/grafana/dashboards/daikin
+      - name: "SPAN Home"
+        folder: "SPAN Home"
+        type: file
+        allowUiUpdates: true
+        options:
+          path: /etc/grafana/dashboards/span
+      - name: "CellGate Home"
+        folder: "CellGate Home"
+        type: file
+        allowUiUpdates: true
+        options:
+          path: /etc/grafana/dashboards/cellgate
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: grafana-data
+  namespace: homekit
+  labels: {app: grafana, part-of: homekit}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 2Gi

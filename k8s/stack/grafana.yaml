@@ -1,0 +1,77 @@
+# Grafana (the Deployment) for the three HomeKit bridges. Applied by bin/homekit-stack-k8s.sh.
+#
+# hostNetwork on 127.0.0.1:3000, like Prometheus (see prometheus.yaml for why). Colima forwards
+# it to 127.0.0.1:3000 on the Mac, which is where tailscale serve points.
+#
+# The dashboards come from each bridge repo's grafana/dashboards folder, as one ConfigMap per
+# repo (grafana-dashboards-<name>). The script creates those from the repos; they are not in
+# this file. `bin/homekit-stack-k8s.sh dashboards` refreshes them after a dashboard change.
+#
+# Its provisioning ConfigMap and PVC are in config.yaml.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+  namespace: homekit
+  labels: {app: grafana, part-of: homekit}
+spec:
+  replicas: 1
+  # SQLite database on a ReadWriteOnce volume, and a fixed port: never two at once.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: grafana}
+  template:
+    metadata:
+      labels: {app: grafana, part-of: homekit}
+    spec:
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsUser: 472
+        runAsGroup: 472
+        runAsNonRoot: true
+      containers:
+        - name: grafana
+          image: grafana/grafana:11.6.0
+          env:
+            - {name: GF_SERVER_HTTP_ADDR, value: 127.0.0.1}
+            - {name: GF_SERVER_HTTP_PORT, value: "3000"}
+            - {name: GF_ANALYTICS_REPORTING_ENABLED, value: "false"}
+            - {name: GF_ANALYTICS_CHECK_FOR_UPDATES, value: "false"}
+          ports:
+            - {name: http, containerPort: 3000}
+          startupProbe:
+            httpGet: {host: 127.0.0.1, path: /api/health, port: 3000}
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {host: 127.0.0.1, path: /api/health, port: 3000}
+            periodSeconds: 15
+          livenessProbe:
+            httpGet: {host: 127.0.0.1, path: /api/health, port: 3000}
+            periodSeconds: 30
+            failureThreshold: 4
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 512Mi}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/grafana}
+            - {name: provisioning, mountPath: /etc/grafana/provisioning/datasources/datasources.yml, subPath: datasources.yml, readOnly: true}
+            - {name: provisioning, mountPath: /etc/grafana/provisioning/dashboards/dashboards.yml, subPath: dashboards.yml, readOnly: true}
+            - {name: dashboards-daikin, mountPath: /etc/grafana/dashboards/daikin, readOnly: true}
+            - {name: dashboards-span, mountPath: /etc/grafana/dashboards/span, readOnly: true}
+            - {name: dashboards-cellgate, mountPath: /etc/grafana/dashboards/cellgate, readOnly: true}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: grafana-data}
+        - name: provisioning
+          configMap: {name: grafana-provisioning}
+        # optional: Grafana still starts if a repo has no dashboards folder.
+        - name: dashboards-daikin
+          configMap: {name: grafana-dashboards-daikin, optional: true}
+        - name: dashboards-span
+          configMap: {name: grafana-dashboards-span, optional: true}
+        - name: dashboards-cellgate
+          configMap: {name: grafana-dashboards-cellgate, optional: true}
