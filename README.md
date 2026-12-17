@@ -8,7 +8,7 @@ Colima's k3s, started at boot with nobody logged in.
 
 | Path | What |
 | --- | --- |
-| `bin/homekit-k8s.sh` | Bridges: `migrate` from launchd, `update` after a code change, `status`, `logs`, `rollback` |
+| `bin/homekit-k8s.sh` | Bridges: `migrate` from launchd, `sync` to origin/main, `update` after a local change, `status`, `logs`, `rollback` |
 | `bin/homekit-stack-k8s.sh` | Prometheus and Grafana: `migrate` from Docker Compose, `dashboards`, `status`, `rollback` |
 | `bin/homekit-k8s-fix-hosts.sh` | Points SPAN at the panels' IPs (pods cannot resolve `.local`) and fixes `prometheusUrl` |
 | `bin/remove-docker-desktop.sh` | Uninstalls Docker Desktop, keeping Colima as the only Docker |
@@ -66,6 +66,11 @@ publishes those on the tailnet:
 - **The Colima LaunchDaemon** runs `colima start` with `KeepAlive.SuccessfulExit=false` (retry
   on failure only), `AbandonProcessGroup` (leave the VM running when `colima start` returns)
   and a `PATH` that includes `/opt/homebrew/bin`, where `kubectl` must be.
+- **`sync` refuses rather than resolves.** A dirty tree, a branch other than main, or local
+  commits origin does not have all stop it, and the merge is `--ff-only`. It also compiles
+  before touching any Deployment, because `build_image` only copies `web/target/<jar>` - a
+  sync that pulled and rolled without compiling would ship the previous code and report
+  success.
 - **FileVault** keeps the disk locked after a power cut until someone unlocks it at the login
   window. For planned reboots use `sudo fdesetup authrestart`.
 
@@ -73,7 +78,9 @@ publishes those on the tailnet:
 
 ```bash
 bin/homekit-k8s.sh status
-bin/homekit-k8s.sh update span            # after changing SpanHome: builds, rolls the image
+bin/homekit-k8s.sh sync                   # fast-forward all three to origin/main, then roll what moved
+bin/homekit-k8s.sh sync daikin            # just one
+bin/homekit-k8s.sh update span            # after changing SpanHome locally: builds, rolls the image
 bin/homekit-k8s.sh logs daikin
 bin/homekit-stack-k8s.sh dashboards       # after changing a dashboard in a bridge repo
 k9s --context colima -n homekit
