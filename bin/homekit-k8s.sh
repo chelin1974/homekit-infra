@@ -647,17 +647,43 @@ sync_repo() {
 
 # build_image only COPIES web/target/<jar>; it does not compile. So a sync that pulled and
 # rolled without compiling would ship the previous code and report success - which is the
-# worst outcome available here. Compile explicitly, and refuse to go on if the jar did not
-# move, rather than trusting that maven did something.
+# worst outcome available here. Compile explicitly, and prove the jar actually moved rather
+# than trusting that maven did something.
+#
+# The proof is the jar's own mtime, before against after. The first version of this compared
+# the jar against .git/HEAD, which was simply wrong: a fast-forward updates refs/heads/<branch>
+# and leaves HEAD alone, because HEAD still holds "ref: refs/heads/main" and git has no reason
+# to rewrite it. So .git/HEAD's mtime means "when a branch was last checked out here", which
+# has nothing to do with the merge, and any repo whose last checkout came after its last build
+# failed the check with the build working perfectly well.
 compile_repo() {
-  local jar_path="$REPO/web/target/$JAR"
+  local jar_path marker
+  jar_path="$REPO/web/target/$JAR"
+
+  # A marker stamped "now", so the test below is simply "was the jar written after the build
+  # started". Done with test -nt rather than stat, because stat's mtime flag is -c %Y on GNU
+  # and -f %m on BSD, and -f on GNU means --file-system: a fallback chain between the two can
+  # succeed with the wrong number instead of failing honestly.
+  marker="$(mktemp)"
+
   say "  $NAME: mvn package"
-  ( cd "$REPO" && mvn -B -q -DskipTests package ) \
-    || die "$NAME: maven build failed - nothing has been rolled"
-  [ -f "$jar_path" ] || die "$NAME: build produced no $jar_path"
-  if [ "$jar_path" -ot "$REPO/.git/HEAD" ]; then
-    die "$NAME: $JAR is older than the commit just merged - the build did not run"
+  if ! ( cd "$REPO" && mvn -B -q -DskipTests package ); then
+    rm -f "$marker"
+    die "$NAME: maven build failed - nothing has been rolled"
   fi
+  if [ ! -f "$jar_path" ]; then
+    rm -f "$marker"
+    die "$NAME: build produced no $jar_path"
+  fi
+  if [ ! "$jar_path" -nt "$marker" ]; then
+    # maven exited 0 and left the jar alone, so build_image would package the previous code
+    # and the rollout would report success. Stop, and say enough to debug it.
+    rm -f "$marker"
+    bad "$NAME: mvn exited 0 but did not rewrite $jar_path"
+    die "$NAME: refusing to roll a jar this build did not produce"
+  fi
+
+  rm -f "$marker"
   ok "$NAME: $JAR rebuilt"
 }
 
