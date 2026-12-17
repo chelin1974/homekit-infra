@@ -5,6 +5,7 @@
 #   ./homekit-k8s.sh preflight             check Colima, k3s, the bridged LAN address, jars, configs
 #   ./homekit-k8s.sh migrate [name ...]    cut bridges over one at a time (default: all three)
 #   ./homekit-k8s.sh update  [name ...]    rebuild the jars and images, then roll the Deployments
+#   ./homekit-k8s.sh sync    [name ...]    fast-forward each repo to origin/main, then update
 #   ./homekit-k8s.sh status                where each bridge runs and whether it answers
 #   ./homekit-k8s.sh logs <name>           follow one bridge's log
 #   ./homekit-k8s.sh rollback <name ...>   back to launchd, carrying the pairing state with it
@@ -593,6 +594,115 @@ update_one() {
     || die "$NAME: new build is not healthy - go back with: kubectl --context $KCTX -n $NS rollout undo deploy/$NAME"
 }
 
+# --------------------------------------------------------------------------- sync
+
+# Fast-forward $REPO to origin/main. Cautious on purpose: this runs against a working
+# checkout, and every failure mode here is a quiet one.
+#   0 = updated   1 = already current   2 = refused
+sync_repo() {
+  local branch behind ahead
+  [ -d "$REPO/.git" ] || { bad "$NAME: no git repo at $REPO"; return 2; }
+
+  branch="$(git -C "$REPO" rev-parse --abbrev-ref HEAD 2>/dev/null)"
+  if [ "$branch" != "main" ]; then
+    # Syncing main from a feature branch either does nothing or quietly moves you off it.
+    bad "$NAME: on branch '$branch', not main"
+    return 2
+  fi
+
+  if [ -n "$(git -C "$REPO" status --porcelain 2>/dev/null)" ]; then
+    # Not stashed: stashing hides work you were mid-way through and you find it days later.
+    bad "$NAME: uncommitted changes"
+    git -C "$REPO" status --short | sed 's/^/      /'
+    return 2
+  fi
+
+  git -C "$REPO" fetch --quiet origin main 2>/dev/null \
+    || { bad "$NAME: could not fetch origin"; return 2; }
+
+  behind="$(git -C "$REPO" rev-list --count HEAD..FETCH_HEAD 2>/dev/null || echo 0)"
+  ahead="$(git -C "$REPO" rev-list --count FETCH_HEAD..HEAD 2>/dev/null || echo 0)"
+
+  if [ "$ahead" -gt 0 ] && [ "$behind" -gt 0 ]; then
+    bad "$NAME: diverged from origin/main ($ahead ahead, $behind behind) - resolve by hand"
+    return 2
+  fi
+  if [ "$ahead" -gt 0 ]; then
+    bad "$NAME: $ahead local commit(s) not pushed - resolve by hand"
+    return 2
+  fi
+  if [ "$behind" -eq 0 ]; then
+    ok "$NAME: already current ($(git -C "$REPO" rev-parse --short HEAD))"
+    return 1
+  fi
+
+  # --ff-only: a merge or rebase here would be this script inventing history.
+  git -C "$REPO" merge --ff-only --quiet FETCH_HEAD 2>/dev/null \
+    || { bad "$NAME: fast-forward refused"; return 2; }
+
+  ok "$NAME: +$behind commit(s) -> $(git -C "$REPO" rev-parse --short HEAD)"
+  git -C "$REPO" --no-pager log --oneline -n "$behind" | sed 's/^/      /'
+  return 0
+}
+
+# build_image only COPIES web/target/<jar>; it does not compile. So a sync that pulled and
+# rolled without compiling would ship the previous code and report success - which is the
+# worst outcome available here. Compile explicitly, and refuse to go on if the jar did not
+# move, rather than trusting that maven did something.
+compile_repo() {
+  local jar_path="$REPO/web/target/$JAR"
+  say "  $NAME: mvn package"
+  ( cd "$REPO" && mvn -B -q -DskipTests package ) \
+    || die "$NAME: maven build failed - nothing has been rolled"
+  [ -f "$jar_path" ] || die "$NAME: build produced no $jar_path"
+  if [ "$jar_path" -ot "$REPO/.git/HEAD" ]; then
+    die "$NAME: $JAR is older than the commit just merged - the build did not run"
+  fi
+  ok "$NAME: $JAR rebuilt"
+}
+
+do_sync() {
+  local force=false
+  if [ "${1:-}" = "--force" ]; then force=true; shift; fi
+
+  local wanted n rc changed refused
+  wanted="${*:-$ALL}"
+  changed=""
+  refused=0
+
+  head2 "Syncing against origin/main"
+  for n in $wanted; do
+    load "$n"
+    # `sync_repo; rc=$?` would abort under `set -e` before rc was ever read: a standalone
+    # command's non-zero status is not exempt, unlike one inside a && or || list.
+    rc=0
+    sync_repo || rc=$?
+    [ "$rc" -eq 0 ] && changed="$changed $n"
+    [ "$rc" -eq 2 ] && refused=$((refused + 1))
+  done
+
+  # Refusals stop everything: a half-synced set rolled one at a time is harder to reason
+  # about afterwards than one that did not start.
+  [ "$refused" -eq 0 ] || die "$refused repo(s) refused - nothing was built or rolled"
+
+  [ "$force" = true ] && changed="$wanted"
+
+  if [ -z "$(printf '%s' "$changed" | tr -d ' ')" ]; then
+    say ""
+    ok "everything already current - not rolling (use 'sync --force' to roll anyway)"
+    return 0
+  fi
+
+  # Compile every changed repo before touching any Deployment, so a compile failure costs
+  # nothing: the running pods keep serving on their current images.
+  head2 "Building"
+  for n in $changed; do load "$n"; compile_repo; done
+
+  # update_one rolls the image and calls verify_bridge, which reports the rollout-undo
+  # command if the new build is not healthy.
+  for n in $changed; do update_one "$n"; done
+}
+
 do_status() {
   local n where ready local_ok vm_ok
   net_info
@@ -631,7 +741,7 @@ post_notes() {
 }
 
 usage() {
-  sed -n '3,10p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '3,11p' "$0" | sed 's/^# \{0,1\}//'
   exit 1
 }
 
@@ -656,6 +766,9 @@ case "$cmd" in
     if [ -x "$HOMEKIT_UP" ]; then "$HOMEKIT_UP" build; fi
     sudo -v
     for n in $names; do update_one "$n"; done ;;
+  sync)
+    sudo -v
+    do_sync $names ;;
   status)
     sudo -v
     do_status ;;
