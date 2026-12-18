@@ -25,7 +25,7 @@ spec:
       terminationGracePeriodSeconds: 20
       containers:
         - name: bridge
-          image: homekit/span:20261212-154849
+          image: homekit/span:20261217-095730
           imagePullPolicy: Never
           env:
             - {name: SPAN_CONFIG_FILE, value: /data/span-home.config.json}

@@ -25,7 +25,7 @@ spec:
       terminationGracePeriodSeconds: 20
       containers:
         - name: bridge
-          image: homekit/cellgate:20261212-154927
+          image: homekit/cellgate:20261217-095742
           imagePullPolicy: Never
           env:
             - {name: CELLGATE_CONFIG_FILE, value: /data/cellgate.config.json}

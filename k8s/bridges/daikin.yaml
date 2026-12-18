@@ -25,7 +25,7 @@ spec:
       terminationGracePeriodSeconds: 20
       containers:
         - name: bridge
-          image: homekit/daikin:20261217-095209
+          image: homekit/daikin:20261217-095719
           imagePullPolicy: Never
           env:
             - {name: DAIKIN_CONFIG_FILE, value: /data/daikin.config.json}
